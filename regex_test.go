@@ -3,8 +3,8 @@ package regex
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,24 +12,25 @@ import (
 	scarf "github.com/ekesti/scarf/runtime"
 )
 
-func testLibPath(t testing.TB) string {
+func initTestLib(t testing.TB) {
 	t.Helper()
 	if p := os.Getenv("SCARF_TEST_LIB"); p != "" {
-		return p
+		SetDefaultOptions(scarf.WithPath(p))
+		if err := Init(); err != nil {
+			t.Fatalf("Init(%q): %v", p, err)
+		}
+		return
 	}
-	return filepath.Join("target", "release", scarf.PlatformLibFilename(DefaultLibName))
-}
-
-func initDefaultForTest(t testing.TB) {
-	t.Helper()
-	SetDefaultOptions(scarf.WithPath(testLibPath(t)))
 	if err := Init(); err != nil {
-		t.Fatalf("Init: %v", err)
+		if os.Getenv("SCARF_REQUIRE_EMBEDDED") != "" {
+			t.Fatalf("Init (embedded required): %v", err)
+		}
+		t.Skipf("native library not embedded and SCARF_TEST_LIB not set: %v", err)
 	}
 }
 
 func TestRegexMatchingAndZeroCopySpans(t *testing.T) {
-	initDefaultForTest(t)
+	initTestLib(t)
 
 	re, err := RegexCompile(`\d+`)
 	if err != nil {
@@ -111,7 +112,7 @@ func TestRegexMatchingAndZeroCopySpans(t *testing.T) {
 }
 
 func TestRegexCapturesReplaceAndErrors(t *testing.T) {
-	initDefaultForTest(t)
+	initTestLib(t)
 
 	re, err := RegexCompile(`(\w+)(?::(\d+))?`)
 	if err != nil {
@@ -161,7 +162,7 @@ func TestRegexCapturesReplaceAndErrors(t *testing.T) {
 }
 
 func TestRegexSetMultiPattern(t *testing.T) {
-	initDefaultForTest(t)
+	initTestLib(t)
 
 	empty, err := RegexSetCompile(nil)
 	if err != nil {
@@ -215,7 +216,7 @@ func TestRegexSetMultiPattern(t *testing.T) {
 }
 
 func TestFancyRegexLookaroundBackrefAndLimits(t *testing.T) {
-	initDefaultForTest(t)
+	initTestLib(t)
 
 	// Backreference: find repeated words.
 	dup, err := FancyRegexCompile(`\b(\w+)\s+\1\b`)
@@ -320,5 +321,237 @@ func TestFancyRegexLookaroundBackrefAndLimits(t *testing.T) {
 	var syntaxErr RegexErrorSyntax
 	if !errors.As(err, &syntaxErr) {
 		t.Fatalf("expected RegexErrorSyntax, got %T (%v)", err, err)
+	}
+}
+
+func TestRegexOptionsNamedCapturesAndSplit(t *testing.T) {
+	initTestLib(t)
+
+	opts := DefaultRegexOptions()
+	opts.CaseInsensitive = true
+	opts.MultiLine = true
+	opts.IgnoreWhitespace = true
+
+	re, err := RegexCompileWithOptions(`
+		^
+		(?P<key>[a-z]+)  # key
+		\s*=\s*
+		(?P<val>[^\s]+)  # value
+		(?:\s+\#(?P<comment>.*))?
+		$
+	`, opts)
+	if err != nil {
+		t.Fatalf("RegexCompileWithOptions: %v", err)
+	}
+	defer re.Close()
+
+	wantNames := []string{"", "key", "val", "comment"}
+	if got := re.CaptureNames(); !slices.Equal(got, wantNames) {
+		t.Fatalf("CaptureNames = %v, want %v", got, wantNames)
+	}
+
+	input := "header\nHOST = example.com\nPORT = 8080 # http"
+	namedPtr := re.NamedCaptures([]byte(input))
+	if namedPtr == nil {
+		t.Fatal("expected NamedCaptures match")
+	}
+	wantNamed := []NamedCapture{
+		{Name: "key", Start: 7, End: 11},
+		{Name: "val", Start: 14, End: 25},
+	}
+	if !slices.Equal(*namedPtr, wantNamed) {
+		t.Fatalf("NamedCaptures = %+v, want %+v", *namedPtr, wantNamed)
+	}
+
+	gotMap := re.NamedCapturesMap(input)
+	wantMap := map[string]string{"key": "HOST", "val": "example.com"}
+	if !maps.Equal(gotMap, wantMap) {
+		t.Fatalf("NamedCapturesMap = %v, want %v", gotMap, wantMap)
+	}
+	if re.NamedCapturesMap("no match here") != nil {
+		t.Fatal("expected nil NamedCapturesMap on mismatch")
+	}
+
+	// DotMatchesNewLine + SwapGreed.
+	dotOpts := DefaultRegexOptions()
+	dotOpts.DotMatchesNewLine = true
+	dotOpts.SwapGreed = true
+	dot, err := RegexCompileWithOptions(`a.+b`, dotOpts)
+	if err != nil {
+		t.Fatalf("RegexCompileWithOptions(dot): %v", err)
+	}
+	defer dot.Close()
+	if m, ok := dot.FindString("a\nb\nb"); !ok || m != "a\nb" {
+		t.Fatalf("dot.FindString = (%q, %v), want (\"a\\nb\", true)", m, ok)
+	}
+
+	// SizeLimit produces typed RegexErrorCompiledTooBig.
+	smallOpts := DefaultRegexOptions()
+	smallOpts.SizeLimit = 16
+	_, err = RegexCompileWithOptions(`\w{100}`, smallOpts)
+	var tooBig RegexErrorCompiledTooBig
+	if !errors.As(err, &tooBig) {
+		t.Fatalf("expected RegexErrorCompiledTooBig for small SizeLimit, got %T (%v)", err, err)
+	}
+
+	// SplitSpans & SplitString.
+	sep, err := RegexCompile(`,\s*`)
+	if err != nil {
+		t.Fatalf("RegexCompile(sep): %v", err)
+	}
+	defer sep.Close()
+
+	wantSpans := []MatchSpan{
+		{Start: 0, End: 1},
+		{Start: 3, End: 4},
+		{Start: 5, End: 6},
+	}
+	if got := sep.SplitSpans([]byte("a, b,c")); !slices.Equal(got, wantSpans) {
+		t.Fatalf("SplitSpans = %+v, want %+v", got, wantSpans)
+	}
+	if got := sep.SplitString("a, b,c"); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("SplitString = %v, want [a b c]", got)
+	}
+	if got := sep.SplitString(",x,"); !slices.Equal(got, []string{"", "x", ""}) {
+		t.Fatalf("SplitString(,x,) = %q, want [\"\" \"x\" \"\"]", got)
+	}
+	if got := sep.SplitString(""); !slices.Equal(got, []string{""}) {
+		t.Fatalf("SplitString(\"\") = %q, want [\"\"]", got)
+	}
+}
+
+func TestFancyRegexNamedCaptures(t *testing.T) {
+	initTestLib(t)
+
+	re, err := FancyRegexCompile(`(?P<word>\w+)\s+(?P=word)(?::(?P<count>\d+))?`)
+	if err != nil {
+		t.Fatalf("FancyRegexCompile: %v", err)
+	}
+	defer re.Close()
+
+	wantNames := []string{"", "word", "count"}
+	if got := re.CaptureNames(); !slices.Equal(got, wantNames) {
+		t.Fatalf("CaptureNames = %v, want %v", got, wantNames)
+	}
+
+	capsPtr, err := re.NamedCaptures("echo echo:42")
+	if err != nil || capsPtr == nil {
+		t.Fatalf("NamedCaptures = (%v, %v), want match", capsPtr, err)
+	}
+	wantCaps := []NamedCapture{
+		{Name: "word", Start: 0, End: 4},
+		{Name: "count", Start: 10, End: 12},
+	}
+	if !slices.Equal(*capsPtr, wantCaps) {
+		t.Fatalf("NamedCaptures = %+v, want %+v", *capsPtr, wantCaps)
+	}
+
+	gotMap, err := re.NamedCapturesMap("echo echo!")
+	if err != nil {
+		t.Fatalf("NamedCapturesMap: %v", err)
+	}
+	if !maps.Equal(gotMap, map[string]string{"word": "echo"}) {
+		t.Fatalf("NamedCapturesMap = %v, want map[word:echo]", gotMap)
+	}
+
+	noMatch, err := re.NamedCapturesMap("distinct words")
+	if err != nil || noMatch != nil {
+		t.Fatalf("NamedCapturesMap mismatch = (%v, %v), want (nil, nil)", noMatch, err)
+	}
+}
+
+func TestAhoCorasickMultiLiteral(t *testing.T) {
+	initTestLib(t)
+
+	ac, err := AhoCorasickCompile([]string{"apple", "banana", "pear"})
+	if err != nil {
+		t.Fatalf("AhoCorasickCompile: %v", err)
+	}
+	defer ac.Close()
+
+	haystack := []byte("apple + banana + pear")
+	if !ac.IsMatch(haystack) || !ac.IsMatchString("ripe banana") {
+		t.Fatal("expected AhoCorasick match")
+	}
+	if ac.IsMatchString("mango") {
+		t.Fatal("expected AhoCorasick mismatch")
+	}
+
+	first := ac.Find(haystack)
+	if first == nil || *first != (AcMatch{Pattern: 0, Start: 0, End: 5}) {
+		t.Fatalf("Find = %+v, want {Pattern:0 Start:0 End:5}", first)
+	}
+
+	wantAll := []AcMatch{
+		{Pattern: 0, Start: 0, End: 5},
+		{Pattern: 1, Start: 8, End: 14},
+		{Pattern: 2, Start: 17, End: 21},
+	}
+	if got := ac.FindAll(haystack); !slices.Equal(got, wantAll) {
+		t.Fatalf("FindAll = %+v, want %+v", got, wantAll)
+	}
+
+	// Zero-copy batch scan into caller-owned slice with BufferTooSmall reporting.
+	small := make([]AcMatch, 2)
+	_, err = ac.FindAllInto(haystack, small)
+	var tooSmall RegexErrorBufferTooSmall
+	if !errors.As(err, &tooSmall) || tooSmall.Need != 3 || tooSmall.Got != 2 {
+		t.Fatalf("expected RegexErrorBufferTooSmall{Need:3 Got:2}, got %T (%v)", err, err)
+	}
+
+	buf := make([]AcMatch, tooSmall.Need)
+	n, err := ac.FindAllInto(haystack, buf)
+	if err != nil || n != 3 || !slices.Equal(buf[:n], wantAll) {
+		t.Fatalf("FindAllInto = (%d, %+v, %v), want (3, %+v, nil)", n, buf[:n], err, wantAll)
+	}
+
+	// Case-insensitive + LeftmostLongest vs LeftmostFirst.
+	longestOpts := DefaultAhoCorasickOptions()
+	longestOpts.AsciiCaseInsensitive = true
+	longestOpts.MatchKind = MatchKindLeftmostLongest
+	longest, err := AhoCorasickCompileWithOptions([]string{"foo", "foobar"}, longestOpts)
+	if err != nil {
+		t.Fatalf("AhoCorasickCompileWithOptions(longest): %v", err)
+	}
+	defer longest.Close()
+
+	if m := longest.Find([]byte("FOOBAR")); m == nil || *m != (AcMatch{Pattern: 1, Start: 0, End: 6}) {
+		t.Fatalf("LeftmostLongest Find = %+v, want {Pattern:1 Start:0 End:6}", m)
+	}
+
+	firstOpts := AhoCorasickOptions{
+		AsciiCaseInsensitive: true,
+		MatchKind:            MatchKindLeftmostFirst,
+	}
+	leftFirst, err := AhoCorasickCompileWithOptions([]string{"foo", "foobar"}, firstOpts)
+	if err != nil {
+		t.Fatalf("AhoCorasickCompileWithOptions(first): %v", err)
+	}
+	defer leftFirst.Close()
+
+	if m := leftFirst.Find([]byte("FOOBAR")); m == nil || *m != (AcMatch{Pattern: 0, Start: 0, End: 3}) {
+		t.Fatalf("LeftmostFirst Find = %+v, want {Pattern:0 Start:0 End:3}", m)
+	}
+
+	// ReplaceAll & ReplaceAllString.
+	replaced, err := longest.ReplaceAll([]byte("FOO and FOOBAR"), []string{"1", "2"})
+	if err != nil {
+		t.Fatalf("ReplaceAll: %v", err)
+	}
+	defer replaced.Close()
+	if !bytes.Equal(replaced.Bytes(), []byte("1 and 2")) {
+		t.Fatalf("ReplaceAll = %q, want %q", replaced.Bytes(), "1 and 2")
+	}
+
+	replacedStr, err := longest.ReplaceAllString("FOOBAR -> FOO", []string{"short", "long"})
+	if err != nil || replacedStr != "long -> short" {
+		t.Fatalf("ReplaceAllString = (%q, %v), want (\"long -> short\", nil)", replacedStr, err)
+	}
+
+	// Mismatched replacement count returns typed RegexErrorRuntime.
+	_, err = longest.ReplaceAllString("FOO", []string{"only-one"})
+	var runtimeErr RegexErrorRuntime
+	if !errors.As(err, &runtimeErr) {
+		t.Fatalf("expected RegexErrorRuntime on mismatched replacements, got %T (%v)", err, err)
 	}
 }

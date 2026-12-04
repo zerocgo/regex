@@ -30,8 +30,8 @@ func TestGeneratedABIContract(t *testing.T) {
 	}
 
 	layouts := lib.PodLayouts()
-	if len(layouts) != 2 {
-		t.Fatalf("pod layout count = %d, want 2", len(layouts))
+	if len(layouts) != 3 {
+		t.Fatalf("pod layout count = %d, want 3", len(layouts))
 	}
 	{
 		var v MatchSpan
@@ -46,6 +46,16 @@ func TestGeneratedABIContract(t *testing.T) {
 		var v MatchIndex
 		if err := scarf.VerifyPodLayout(layouts[1], "MatchIndex", unsafe.Sizeof(v), unsafe.Alignof(v), []scarf.ExpectedFieldOffset{
 			{Name: "index", Offset: unsafe.Offsetof(v.Index)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	{
+		var v AcMatch
+		if err := scarf.VerifyPodLayout(layouts[2], "AcMatch", unsafe.Sizeof(v), unsafe.Alignof(v), []scarf.ExpectedFieldOffset{
+			{Name: "pattern", Offset: unsafe.Offsetof(v.Pattern)},
+			{Name: "start", Offset: unsafe.Offsetof(v.Start)},
+			{Name: "end", Offset: unsafe.Offsetof(v.End)},
 		}); err != nil {
 			t.Fatal(err)
 		}

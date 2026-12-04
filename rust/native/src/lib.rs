@@ -2,6 +2,7 @@
 #[scarf::bridge]
 pub mod regex {
     use ::regex::bytes;
+    use aho_corasick::{AhoCorasickBuilder, MatchKind as AcMatchKind};
     use fancy_regex::RegexBuilder as FancyRegexBuilder;
     use scarf::OwnedBytes;
 
@@ -16,6 +17,41 @@ pub mod regex {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct MatchIndex {
         pub index: usize,
+    }
+
+    #[scarf(pod)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct AcMatch {
+        pub pattern: usize,
+        pub start: usize,
+        pub end: usize,
+    }
+
+    #[scarf(export)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MatchKind {
+        Standard,
+        LeftmostFirst,
+        LeftmostLongest,
+    }
+
+    #[scarf(record)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct RegexOptions {
+        pub case_insensitive: bool,
+        pub multi_line: bool,
+        pub dot_matches_new_line: bool,
+        pub swap_greed: bool,
+        pub ignore_whitespace: bool,
+        pub unicode: bool,
+        pub size_limit: usize,
+    }
+
+    #[scarf(record)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct AhoCorasickOptions {
+        pub ascii_case_insensitive: bool,
+        pub match_kind: MatchKind,
     }
 
     #[scarf(export)]
@@ -35,6 +71,14 @@ pub mod regex {
         pub matched: bool,
     }
 
+    #[scarf(record)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct NamedCapture {
+        pub name: String,
+        pub start: usize,
+        pub end: usize,
+    }
+
     #[scarf(object)]
     pub struct Regex {
         inner: bytes::Regex,
@@ -48,6 +92,19 @@ pub mod regex {
     #[scarf(object)]
     pub struct FancyRegex {
         inner: fancy_regex::Regex,
+    }
+
+    #[scarf(object)]
+    pub struct AhoCorasick {
+        inner: aho_corasick::AhoCorasick,
+    }
+
+    fn map_match_kind(kind: MatchKind) -> AcMatchKind {
+        match kind {
+            MatchKind::Standard => AcMatchKind::Standard,
+            MatchKind::LeftmostFirst => AcMatchKind::LeftmostFirst,
+            MatchKind::LeftmostLongest => AcMatchKind::LeftmostLongest,
+        }
     }
 
     fn map_regex_error(err: ::regex::Error) -> RegexError {
@@ -82,6 +139,23 @@ pub mod regex {
         #[scarf(export)]
         pub fn compile(pattern: &str) -> Result<Self, RegexError> {
             let inner = bytes::Regex::new(pattern).map_err(map_regex_error)?;
+            Ok(Self { inner })
+        }
+
+        #[scarf(export)]
+        pub fn compile_with_options(pattern: &str, opts: RegexOptions) -> Result<Self, RegexError> {
+            let mut builder = bytes::RegexBuilder::new(pattern);
+            builder
+                .case_insensitive(opts.case_insensitive)
+                .multi_line(opts.multi_line)
+                .dot_matches_new_line(opts.dot_matches_new_line)
+                .swap_greed(opts.swap_greed)
+                .ignore_whitespace(opts.ignore_whitespace)
+                .unicode(opts.unicode);
+            if opts.size_limit > 0 {
+                builder.size_limit(opts.size_limit);
+            }
+            let inner = builder.build().map_err(map_regex_error)?;
             Ok(Self { inner })
         }
 
@@ -178,6 +252,51 @@ pub mod regex {
         #[scarf(export)]
         pub fn count_matches(&self, haystack: &[u8]) -> usize {
             self.inner.find_iter(haystack).count()
+        }
+
+        #[scarf(export)]
+        pub fn capture_names(&self) -> Vec<String> {
+            self.inner
+                .capture_names()
+                .map(|name| name.unwrap_or_default().to_owned())
+                .collect()
+        }
+
+        #[scarf(export)]
+        pub fn named_captures(&self, haystack: &[u8]) -> Option<Vec<NamedCapture>> {
+            self.inner.captures(haystack).map(|caps| {
+                self.inner
+                    .capture_names()
+                    .enumerate()
+                    .filter_map(|(idx, name)| {
+                        let name = name?;
+                        let m = caps.get(idx)?;
+                        Some(NamedCapture {
+                            name: name.to_owned(),
+                            start: m.start(),
+                            end: m.end(),
+                        })
+                    })
+                    .collect()
+            })
+        }
+
+        #[scarf(export)]
+        pub fn split_spans(&self, haystack: &[u8]) -> Vec<MatchSpan> {
+            let mut last = 0;
+            let mut spans = Vec::new();
+            for m in self.inner.find_iter(haystack) {
+                spans.push(MatchSpan {
+                    start: last,
+                    end: m.start(),
+                });
+                last = m.end();
+            }
+            spans.push(MatchSpan {
+                start: last,
+                end: haystack.len(),
+            });
+            spans
         }
     }
 
@@ -338,13 +457,136 @@ pub mod regex {
                 .map_err(map_fancy_error)?;
             Ok(replaced.into_owned())
         }
+
+        #[scarf(export)]
+        pub fn capture_names(&self) -> Vec<String> {
+            self.inner
+                .capture_names()
+                .map(|name| name.unwrap_or_default().to_owned())
+                .collect()
+        }
+
+        #[scarf(export)]
+        pub fn named_captures(&self, text: &str) -> Result<Option<Vec<NamedCapture>>, RegexError> {
+            let caps = self.inner.captures(text).map_err(map_fancy_error)?;
+            Ok(caps.map(|caps| {
+                self.inner
+                    .capture_names()
+                    .enumerate()
+                    .filter_map(|(idx, name)| {
+                        let name = name?;
+                        let m = caps.get(idx)?;
+                        Some(NamedCapture {
+                            name: name.to_owned(),
+                            start: m.start(),
+                            end: m.end(),
+                        })
+                    })
+                    .collect()
+            }))
+        }
+    }
+
+    impl AhoCorasick {
+        #[scarf(export)]
+        pub fn compile(patterns: Vec<String>) -> Result<Self, RegexError> {
+            let inner = aho_corasick::AhoCorasick::new(patterns)
+                .map_err(|err| RegexError::Runtime(err.to_string()))?;
+            Ok(Self { inner })
+        }
+
+        #[scarf(export)]
+        pub fn compile_with_options(
+            patterns: Vec<String>,
+            opts: AhoCorasickOptions,
+        ) -> Result<Self, RegexError> {
+            let inner = AhoCorasickBuilder::new()
+                .ascii_case_insensitive(opts.ascii_case_insensitive)
+                .match_kind(map_match_kind(opts.match_kind))
+                .build(patterns)
+                .map_err(|err| RegexError::Runtime(err.to_string()))?;
+            Ok(Self { inner })
+        }
+
+        #[scarf(export)]
+        pub fn is_match(&self, haystack: &[u8]) -> bool {
+            self.inner.is_match(haystack)
+        }
+
+        #[scarf(export)]
+        pub fn find(&self, haystack: &[u8]) -> Option<AcMatch> {
+            self.inner.find(haystack).map(|m| AcMatch {
+                pattern: m.pattern().as_usize(),
+                start: m.start(),
+                end: m.end(),
+            })
+        }
+
+        #[scarf(export)]
+        pub fn find_all(&self, haystack: &[u8]) -> Vec<AcMatch> {
+            self.inner
+                .find_iter(haystack)
+                .map(|m| AcMatch {
+                    pattern: m.pattern().as_usize(),
+                    start: m.start(),
+                    end: m.end(),
+                })
+                .collect()
+        }
+
+        #[scarf(export)]
+        pub fn find_all_into(
+            &self,
+            haystack: &[u8],
+            out: &mut [AcMatch],
+        ) -> Result<usize, RegexError> {
+            let mut count = 0;
+            for m in self.inner.find_iter(haystack) {
+                if count < out.len() {
+                    out[count] = AcMatch {
+                        pattern: m.pattern().as_usize(),
+                        start: m.start(),
+                        end: m.end(),
+                    };
+                }
+                count += 1;
+            }
+            if count > out.len() {
+                return Err(RegexError::BufferTooSmall {
+                    need: count,
+                    got: out.len(),
+                });
+            }
+            Ok(count)
+        }
+
+        #[scarf(export)]
+        pub fn replace_all(
+            &self,
+            haystack: &[u8],
+            replacements: Vec<String>,
+        ) -> Result<OwnedBytes, RegexError> {
+            let expected = self.inner.patterns_len();
+            if replacements.len() != expected {
+                let got = replacements.len();
+                return Err(RegexError::Runtime(format!(
+                    "replacement count {got} does not match pattern count {expected}"
+                )));
+            }
+            let replaced = self
+                .inner
+                .try_replace_all_bytes(haystack, &replacements)
+                .map_err(|err| RegexError::Runtime(err.to_string()))?;
+            Ok(OwnedBytes::new(replaced))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::regex::{
-        CaptureGroup, FancyRegex, MatchIndex, MatchSpan, Regex, RegexError, RegexSet,
+        AcMatch, AhoCorasick, AhoCorasickOptions, CaptureGroup, FancyRegex, MatchIndex, MatchKind,
+        MatchSpan, NamedCapture, Regex, RegexError, RegexOptions, RegexSet,
     };
 
     #[test]
@@ -513,6 +755,251 @@ mod tests {
         assert!(matches!(
             FancyRegex::compile("(unclosed"),
             Err(RegexError::Syntax(_))
+        ));
+    }
+
+    #[test]
+    fn regex_options_named_captures_and_split() {
+        let re = Regex::compile_with_options(
+            r"
+                ^
+                (?P<key>[a-z]+)  # key name
+                \s*=\s*
+                (?P<val>.+)      # value
+                $
+            ",
+            RegexOptions {
+                case_insensitive: true,
+                multi_line: true,
+                dot_matches_new_line: false,
+                swap_greed: false,
+                ignore_whitespace: true,
+                unicode: true,
+                size_limit: 0,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            re.capture_names(),
+            vec![String::new(), "key".to_owned(), "val".to_owned()]
+        );
+
+        let input = b"ignore\nHOST = example.com\nPORT = 8080";
+        let named = re.named_captures(input).unwrap();
+        assert_eq!(
+            named,
+            vec![
+                NamedCapture {
+                    name: "key".to_owned(),
+                    start: 7,
+                    end: 11,
+                },
+                NamedCapture {
+                    name: "val".to_owned(),
+                    start: 14,
+                    end: 25,
+                },
+            ]
+        );
+        assert_eq!(re.named_captures(b"no equals here"), None);
+
+        // dot_matches_new_line + swap_greed.
+        let dot = Regex::compile_with_options(
+            r"a.+b",
+            RegexOptions {
+                case_insensitive: false,
+                multi_line: false,
+                dot_matches_new_line: true,
+                swap_greed: true,
+                ignore_whitespace: false,
+                unicode: true,
+                size_limit: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(dot.find(b"a\nb\nb"), Some(MatchSpan { start: 0, end: 3 }));
+
+        // size_limit triggers CompiledTooBig.
+        assert!(matches!(
+            Regex::compile_with_options(
+                r"\w{100}",
+                RegexOptions {
+                    case_insensitive: false,
+                    multi_line: false,
+                    dot_matches_new_line: false,
+                    swap_greed: false,
+                    ignore_whitespace: false,
+                    unicode: true,
+                    size_limit: 16,
+                },
+            ),
+            Err(RegexError::CompiledTooBig(_))
+        ));
+
+        // split_spans handles delimiters, leading/trailing matches, and empty
+        // input.
+        let sep = Regex::compile(r",\s*").unwrap();
+        let spans = sep.split_spans(b"a, b,c");
+        assert_eq!(
+            spans,
+            vec![
+                MatchSpan { start: 0, end: 1 },
+                MatchSpan { start: 3, end: 4 },
+                MatchSpan { start: 5, end: 6 },
+            ]
+        );
+        assert_eq!(sep.split_spans(b""), vec![MatchSpan { start: 0, end: 0 }]);
+        assert_eq!(
+            sep.split_spans(b",x,"),
+            vec![
+                MatchSpan { start: 0, end: 0 },
+                MatchSpan { start: 1, end: 2 },
+                MatchSpan { start: 3, end: 3 },
+            ]
+        );
+    }
+
+    #[test]
+    fn fancy_regex_named_captures() {
+        let re = FancyRegex::compile(r"(?P<word>\w+)\s+(?P=word)(?::(?P<opt>\d+))?").unwrap();
+        assert_eq!(
+            re.capture_names(),
+            vec![String::new(), "word".to_owned(), "opt".to_owned()]
+        );
+
+        let named = re.named_captures("go go!").unwrap().unwrap();
+        assert_eq!(
+            named,
+            vec![NamedCapture {
+                name: "word".to_owned(),
+                start: 0,
+                end: 2,
+            }]
+        );
+
+        let named_with_opt = re.named_captures("go go:7").unwrap().unwrap();
+        assert_eq!(
+            named_with_opt,
+            vec![
+                NamedCapture {
+                    name: "word".to_owned(),
+                    start: 0,
+                    end: 2,
+                },
+                NamedCapture {
+                    name: "opt".to_owned(),
+                    start: 6,
+                    end: 7,
+                },
+            ]
+        );
+        assert_eq!(re.named_captures("no repeat").unwrap(), None);
+    }
+
+    #[test]
+    fn aho_corasick_matching_and_replace() {
+        let ac = AhoCorasick::compile(vec![
+            "apple".to_owned(),
+            "banana".to_owned(),
+            "pear".to_owned(),
+        ])
+        .unwrap();
+        assert!(ac.is_match(b"fresh banana pie"));
+        assert!(!ac.is_match(b"fresh mango pie"));
+        assert_eq!(
+            ac.find(b"eat apple and banana"),
+            Some(AcMatch {
+                pattern: 0,
+                start: 4,
+                end: 9,
+            })
+        );
+        assert_eq!(
+            ac.find_all(b"apple + banana + pear"),
+            vec![
+                AcMatch {
+                    pattern: 0,
+                    start: 0,
+                    end: 5,
+                },
+                AcMatch {
+                    pattern: 1,
+                    start: 8,
+                    end: 14,
+                },
+                AcMatch {
+                    pattern: 2,
+                    start: 17,
+                    end: 21,
+                },
+            ]
+        );
+
+        let mut small = [AcMatch {
+            pattern: 0,
+            start: 0,
+            end: 0,
+        }; 2];
+        assert_eq!(
+            ac.find_all_into(b"apple + banana + pear", &mut small),
+            Err(RegexError::BufferTooSmall { need: 3, got: 2 })
+        );
+
+        let mut buf = [AcMatch {
+            pattern: 0,
+            start: 0,
+            end: 0,
+        }; 3];
+        assert_eq!(ac.find_all_into(b"apple + banana + pear", &mut buf), Ok(3));
+        assert_eq!(buf[2].pattern, 2);
+
+        // Case-insensitive + LeftmostLongest chooses "foobar" over "foo".
+        let longest = AhoCorasick::compile_with_options(
+            vec!["foo".to_owned(), "foobar".to_owned()],
+            AhoCorasickOptions {
+                ascii_case_insensitive: true,
+                match_kind: MatchKind::LeftmostLongest,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            longest.find(b"FOOBAR"),
+            Some(AcMatch {
+                pattern: 1,
+                start: 0,
+                end: 6,
+            })
+        );
+
+        // LeftmostFirst chooses the earlier pattern "foo".
+        let first = AhoCorasick::compile_with_options(
+            vec!["foo".to_owned(), "foobar".to_owned()],
+            AhoCorasickOptions {
+                ascii_case_insensitive: true,
+                match_kind: MatchKind::LeftmostFirst,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            first.find(b"FOOBAR"),
+            Some(AcMatch {
+                pattern: 0,
+                start: 0,
+                end: 3,
+            })
+        );
+
+        let replaced = longest
+            .replace_all(b"FOO and FOOBAR", vec!["1".to_owned(), "2".to_owned()])
+            .unwrap();
+        assert_eq!(&*replaced, b"1 and 2");
+
+        // Mismatched replacement count returns RegexError::Runtime instead of
+        // panicking.
+        assert!(matches!(
+            longest.replace_all(b"FOO", vec!["only-one".to_owned()]),
+            Err(RegexError::Runtime(_))
         ));
     }
 }

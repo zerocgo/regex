@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 name = "zerocgo_regex"
 
 [dependencies]
+aho-corasick.workspace = true
 fancy-regex.workspace = true
 regex.workspace = true
 scarf.workspace = true

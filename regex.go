@@ -5,6 +5,22 @@ import (
 	"unsafe"
 )
 
+// DefaultRegexOptions returns default compilation options matching RegexCompile
+// (Unicode enabled, default compiled size limit).
+func DefaultRegexOptions() RegexOptions {
+	return RegexOptions{
+		Unicode: true,
+	}
+}
+
+// DefaultAhoCorasickOptions returns default compilation options matching
+// AhoCorasickCompile (case-sensitive, standard match semantics).
+func DefaultAhoCorasickOptions() AhoCorasickOptions {
+	return AhoCorasickOptions{
+		MatchKind: MatchKindStandard,
+	}
+}
+
 // stringBytes returns a read-only byte slice view of s without copying.
 // Callers must pass the result only to non-mutating functions that do not
 // retain the slice, and keep s alive across the call.
@@ -60,6 +76,33 @@ func (o *Regex) CountMatchesString(s string) uint {
 	return n
 }
 
+// SplitString splits s by matches of the regex and returns the substrings
+// between matches.
+func (o *Regex) SplitString(s string) []string {
+	spans := o.SplitSpans(stringBytes(s))
+	runtime.KeepAlive(s)
+	out := make([]string, len(spans))
+	for i, span := range spans {
+		out[i] = s[span.Start:span.End]
+	}
+	return out
+}
+
+// NamedCapturesMap returns a map from matched capture group names to their
+// matched substrings in s, or nil if the regex does not match s.
+func (o *Regex) NamedCapturesMap(s string) map[string]string {
+	caps := o.NamedCaptures(stringBytes(s))
+	runtime.KeepAlive(s)
+	if caps == nil {
+		return nil
+	}
+	out := make(map[string]string, len(*caps))
+	for _, c := range *caps {
+		out[c.Name] = s[c.Start:c.End]
+	}
+	return out
+}
+
 // IsMatchString reports whether any pattern in the set matches s.
 func (o *RegexSet) IsMatchString(s string) bool {
 	matched := o.IsMatch(stringBytes(s))
@@ -97,4 +140,37 @@ func (o *FancyRegex) FindAllString(s string) ([]string, error) {
 		out[i] = s[span.Start:span.End]
 	}
 	return out, nil
+}
+
+// NamedCapturesMap returns a map from matched capture group names to their
+// matched substrings in s, or (nil, nil) if the regex does not match s.
+func (o *FancyRegex) NamedCapturesMap(s string) (map[string]string, error) {
+	caps, err := o.NamedCaptures(s)
+	if err != nil || caps == nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(*caps))
+	for _, c := range *caps {
+		out[c.Name] = s[c.Start:c.End]
+	}
+	return out, nil
+}
+
+// IsMatchString reports whether any literal pattern matches anywhere in s.
+func (o *AhoCorasick) IsMatchString(s string) bool {
+	matched := o.IsMatch(stringBytes(s))
+	runtime.KeepAlive(s)
+	return matched
+}
+
+// ReplaceAllString replaces all non-overlapping literal matches in s with the
+// corresponding entry in replacements.
+func (o *AhoCorasick) ReplaceAllString(s string, replacements []string) (string, error) {
+	out, err := o.ReplaceAll(stringBytes(s), replacements)
+	runtime.KeepAlive(s)
+	if err != nil {
+		return "", err
+	}
+	defer out.Close()
+	return string(out.Bytes()), nil
 }

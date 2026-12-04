@@ -12,9 +12,10 @@ repository = "https://github.com/zerocgo/regex"
 license = "MIT"
 
 [workspace.dependencies]
+aho-corasick = "1"
 fancy-regex = "0.21"
 regex = "1.13"
-scarf = { git = "https://github.com/ekesti/scarf", rev = "7af0f5a" }
+scarf = { git = "https://github.com/ekesti/scarf", rev = "2dcade6" }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
