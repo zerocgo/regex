@@ -1,0 +1,19 @@
+[package]
+name = "zerocgo-regex"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "zerocgo_regex"
+
+[dependencies]
+fancy-regex.workspace = true
+regex.workspace = true
+scarf.workspace = true
+
+[lints]
+workspace = true
