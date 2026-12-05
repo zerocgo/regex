@@ -66,6 +66,18 @@ defer fancy.Close()
 deduped, err := fancy.ReplaceAll("the the fox fox", "$1")
 ```
 
+#### Benchmarks
+
+Measured on Linux `amd64` (Ryzen 7 PRO 8840HS, Go 1.27.3 `CGO_ENABLED=0`, 64 KB log haystack, release `cdylib` with `lto = "fat"`, reproducible via `just bench`):
+
+| Workload | `zerocgo/regex` | Go stdlib (`regexp`) | Speedup vs stdlib |
+| --- | ---: | ---: | ---: |
+| Email `FindAllInto` (64 KB) | `42.7 µs` (`1.53 GB/s`, `0 B`) | `1.85 ms` (`35.4 MB/s`, `41 KB`) | **43.3x** |
+| Email `ReplaceAll` (64 KB) | `47.1 µs` (`1.39 GB/s`, `96 B`) | `1.86 ms` (`35.3 MB/s`, `286 KB`) | **39.4x** |
+| 8-pattern `AhoCorasick.FindAllInto` (64 KB) | `107 µs` (`615 MB/s`, `0 B`) | - | - |
+| Backreference `FancyRegex.FindAllInto` (`\b(\w+)\s+\1\b`) | `3.34 µs` (`0 B`) | not supported | - |
+| Literal-prefix `IsMatch` miss (64 KB) | `1.04 µs` (`62.8 GB/s`, `0 B`) | `728 ns` (`90.0 GB/s`, `0 B`) | `0.7x` |
+
 ### License
 
 [MIT](LICENSE). Made by [Ray](https://github.com/so1ve) & [Ekesti Labs](https://github.com/ekesti) with ♥️
